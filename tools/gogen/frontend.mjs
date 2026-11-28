@@ -15,6 +15,7 @@ import {append} from "./append.ts";
 import {localInterfaceNames, currentTypeNames, amcSource} from "./frontend-source-observations.mjs";
 import {lowerFindResults, inlineFindResultTypes} from "./frontend-find-results.ts";
 import {hoistLocalConstants} from "./frontend-local-constants.mjs";
+import {arithAssign, assignOperator, calcAssignment} from "./frontend-calc-assign.mjs";
 // ABAP -> IR, for the Go backend spike (tools/gogen/README.md).
 //
 // The front half is not ours: @abaplint/core parses, type-checks and builds
@@ -2090,21 +2091,9 @@ function compiledFunctionCall(node, ctx, text, name) {
     const target = lvalue(node.findDirectExpression(Expressions.Target), ctx);
     // @ts-expect-error -- abapiti form pending
     const operand = source(node.findDirectExpression(Expressions.Source), ctx);
-    const kinds = [target.type.k, operand.type.k];
-    if (!kinds.every((k) => ["i", "int8", "p", "f", "c", "string", "n", "x"].includes(k))) {
-      throw new Unsupported(`arithmetic statement types ${kinds.join(" and ")}: ${text}`);
-    }
-    // As in an assignment expression, the target takes part in choosing the
-    // calculation type. Character operands and packed targets calculate in
-    // packed decimal; an x field enters as an integer.
-    const calc = kinds.includes("f") ? F
-      : kinds.some((k) => ["p", "c", "string", "n"].includes(k)) ? P31
-        : kinds.includes("int8") ? INT8 : I;
     const op = isStmt(node, Statements.Add) ? "+" : isStmt(node, Statements.Subtract) ? "-"
       : isStmt(node, Statements.Multiply) ? "*" : "/";
-    const left = convert(target, calc);
-    const right = convert(operand, calc);
-    return {s: "assign", target, value: convert({e: "bin", op, l: left, r: right, type: calc}, target.type)};
+    return arithAssign(target, operand, op, "arithmetic statement", text, convert);
   }
   if (isStmt(node, Statements.Move)) {
     // @ts-expect-error -- abapiti form pending
@@ -2129,9 +2118,14 @@ function compiledFunctionCall(node, ctx, text, name) {
       }
     }
     const target = lvalue(targets[0], ctx);
+    // a op= b (frontend-calc-assign.mjs)
+    // @ts-expect-error -- abapiti form pending
+    /** @type {import("./frontend-types.ts").SyntaxNode[]} */ const moveKids = node.getChildren();
+    const calcStmt = calcAssignment(assignOperator(moveKids, targets[0], src), target, () => source(src, ctx, target.type), text, convert);
+    if (calcStmt) return calcStmt;
     // a ?= b: a down-cast, checked at run time
     // @ts-expect-error -- abapiti form pending
-    if (node.getChildren().some((c) => isTok(c, "?="))) return {s: "assign", target, value: downCast(source(src, ctx), target.type, node.concatTokens())};
+    if (moveKids.some((c) => isTok(c, "?="))) return {s: "assign", target, value: downCast(source(src, ctx), target.type, node.concatTokens())};
     // a generic target is a binding: the value is written into its slot
     // (ultra/itab: genericArith reads the target's kind through ctx.genTarget)
     if (target.type.k === "data") {
